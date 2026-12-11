@@ -1,0 +1,6 @@
+dist/
+work/
+tools/
+*.AppImage
+*.exe
+node_modules/
