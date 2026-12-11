@@ -1,14 +1,15 @@
-name: Build MiniMax Code Linux AppImage
+name: Build & Release MiniMax Code Linux AppImage
 
 on:
   workflow_dispatch:
     inputs:
       region:
-        description: 'Release region (cn = 大陆版, global = 国际版)'
+        description: 'Build target (both = 大陆版+国际版, cn = 仅大陆版, global = 仅国际版)'
         required: true
-        default: 'cn'
+        default: 'both'
         type: choice
         options:
+          - both
           - cn
           - global
       version:
@@ -16,10 +17,36 @@ on:
         required: false
         default: ''
         type: string
+      publish_release:
+        description: 'Publish built AppImage(s) to GitHub Releases'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  plan:
     runs-on: ubuntu-24.04
+    outputs:
+      regions: ${{ steps.set-matrix.outputs.regions }}
+    steps:
+      - id: set-matrix
+        run: |
+          if [ "${{ inputs.region }}" = "both" ]; then
+            echo 'regions=["cn","global"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'regions=["${{ inputs.region }}"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJson(needs.plan.outputs.regions) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,18 +61,64 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y p7zip-full ffmpeg build-essential python3 libfuse2t64
 
-      - name: Build AppImage
+      - name: Build AppImage (${{ matrix.region }})
         run: |
           chmod +x build-appimage.sh
-          ARGS="--region ${{ inputs.region }}"
+          ARGS="--region ${{ matrix.region }}"
           if [ -n "${{ inputs.version }}" ]; then
             ARGS="$ARGS --version ${{ inputs.version }}"
           fi
           ./build-appimage.sh $ARGS
+          (cd dist && sha256sum *.AppImage > "SHA256SUMS-${{ matrix.region }}.txt")
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MiniMax-Code-${{ inputs.region }}-x86_64-AppImage
-          path: dist/*.AppImage
+          name: MiniMax-Code-${{ matrix.region }}-x86_64-AppImage
+          path: |
+            dist/*.AppImage
+            dist/SHA256SUMS-*.txt
           retention-days: 7
+
+  release:
+    needs: build
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all built AppImages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh release-assets/
+          TAG="v$(date -u +%Y.%m.%d-%H%M)"
+          CN_FILE=$(basename "$(ls release-assets/*-cn-x86_64.AppImage 2>/dev/null | head -n 1)" 2>/dev/null || true)
+          GL_FILE=$(basename "$(ls release-assets/*-global-x86_64.AppImage 2>/dev/null | head -n 1)" 2>/dev/null || true)
+
+          cat > release-notes.md << EOF
+          ## MiniMax Code Linux 原生版（AppImage）
+
+          直接下载对应版本的 \`.AppImage\`，赋予可执行权限后即可运行：
+
+          \`\`\`bash
+          chmod +x MiniMax-Code-*.AppImage
+          ./MiniMax-Code-*.AppImage
+          \`\`\`
+
+          ### 本次发布版本
+          $([ -n "$CN_FILE" ] && echo "- **大陆版（CN）**：\`$CN_FILE\`（适用 \`code.minimax.cn\` 账号）")
+          $([ -n "$GL_FILE" ] && echo "- **国际版（Global）**：\`$GL_FILE\`（适用 \`code.minimax.io\` 账号）")
+
+          > 如提示缺少 FUSE，可在 Ubuntu 24.04 安装 \`sudo apt install libfuse2t64\`，或加参数 \`--appimage-extract-and-run\` 运行。
+          EOF
+
+          gh release create "$TAG" release-assets/* \
+            --repo "${{ github.repository }}" \
+            --title "MiniMax Code Linux AppImage ($TAG)" \
+            --notes-file release-notes.md \
+            --latest
