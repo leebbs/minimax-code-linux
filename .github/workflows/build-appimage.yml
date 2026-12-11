@@ -1,0 +1,51 @@
+name: Build MiniMax Code Linux AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: 'Release region (cn = 大陆版, global = 国际版)'
+        required: true
+        default: 'cn'
+        type: choice
+        options:
+          - cn
+          - global
+      version:
+        description: 'Specific version (leave empty for latest)'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full ffmpeg build-essential python3 libfuse2t64
+
+      - name: Build AppImage
+        run: |
+          chmod +x build-appimage.sh
+          ARGS="--region ${{ inputs.region }}"
+          if [ -n "${{ inputs.version }}" ]; then
+            ARGS="$ARGS --version ${{ inputs.version }}"
+          fi
+          ./build-appimage.sh $ARGS
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiniMax-Code-${{ inputs.region }}-x86_64-AppImage
+          path: dist/*.AppImage
+          retention-days: 7
